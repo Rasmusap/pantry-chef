@@ -1,0 +1,51 @@
+# Bentes køkken — refreshes offers.json twice a day.
+# build_web.py copies this file into the published site as .github/workflows/offers.yml.
+# If a chain's offers can't be read, the last good offers stay in place, the run fails and
+# GitHub e-mails the repository owner: that is the signal that a reader in _tools/fetch_offers.js needs fixing.
+name: Update offers
+
+on:
+  schedule:
+    # Leaflets change at midnight Danish time. GitHub starts free jobs late (5–15 hours was normal in
+    # November–December 2026), so the first one is queued right after midnight and the second is a spare.
+    - cron: '17 23 * * *'
+    - cron: '47 9 * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: offers
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45 # a failing shop is tried again for about 20 minutes
+    steps:
+      - uses: actions/checkout@v5
+      - name: Fetch this week's offers
+        id: fetch
+        run: |
+          set +e
+          node _tools/fetch_offers.js .
+          echo "status=$?" >> "$GITHUB_OUTPUT"
+      - name: Publish the new offers
+        run: |
+          if git diff --quiet -- offers.json; then echo "No change."; exit 0; fi
+          # The site may have been published while this job was waiting: start from the newest version.
+          cp offers.json "$RUNNER_TEMP/offers.json"
+          git fetch --depth=1 origin gh-pages
+          git reset --hard FETCH_HEAD
+          cp "$RUNNER_TEMP/offers.json" offers.json
+          git config user.name "offers-bot"
+          git config user.email "offers-bot@users.noreply.github.com"
+          git add offers.json
+          git commit -m "Update offers"
+          git push
+      - name: Report problems
+        if: steps.fetch.outputs.status != '0'
+        run: |
+          echo "At least one shop's offers could not be read, also after several tries (see the 'Fetch' step). The app keeps showing the last good offers."
+          exit 1
